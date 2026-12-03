@@ -231,9 +231,9 @@ svg{width:24px;height:24px}
   <div class="muted" id="sheetFile" style="font:14px var(--mono);margin-bottom:12px"></div>
   <div id="sendStatus"></div>
   <button class="opt primary" id="sPC"><span class="ic">🖥</span><span><b>Send to PC</b><span>Goes straight to the Rx Hub, on any internet</span></span></button>
-  <button class="opt" id="sShare"><span class="ic">↗</span><span><b>Share to WhatsApp or Telegram</b><span>Opens the phone's share menu with the file</span></span></button>
-  <button class="opt" id="sTg"><span class="ic">✈</span><span><b>Open hospital Telegram chat</b><span>Then attach the downloaded file</span></span></button>
-  <button class="opt" id="sDl"><span class="ic">⤓</span><span><b>Download</b><span>Save the Word file on this phone</span></span></button>
+  <button class="opt" id="sShare"><span class="ic">↗</span><span><b>Share PDF on WhatsApp or Telegram</b><span>Pick the app and the contact</span></span></button>
+  <button class="opt" id="sPdf"><span class="ic">⤓</span><span><b>Download PDF</b><span>Save a PDF copy on this phone</span></span></button>
+  <button class="opt" id="sDl"><span class="ic">W</span><span><b>Download Word file</b><span>The prescription pad file, for printing</span></span></button>
   <button class="btn ghost wide" id="sNext" style="margin-top:6px">Next patient</button>
 </div></div>
 <div class="toast" id="toast"></div>
@@ -588,6 +588,37 @@ function collect(){
     review:rv?fmtReview(new Date(rv+'T00:00')):'',doctor:cfg.doctor||'jks'};
 }
 
+/* ===== PDF copy for sharing (phones cannot share Word files) ===== */
+async function padFooter(){
+  const zip=await JSZip.loadAsync(TEMPLATES[cfg.doctor||'jks'].b64,{base64:true});const s=await zip.file('word/document.xml').async('string');
+  const un=t=>t.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&apos;/g,"'");
+  const paras=(s.match(/<w:p[ >][\s\S]*?<\/w:p>/g)||[]).map(p=>un((p.match(/<w:t[^>]*>[^<]*<\/w:t>/g)||[]).map(t=>t.replace(/<[^>]+>/g,'')).join('')).trim()).filter(Boolean);
+  const i=paras.findIndex(t=>/^Dr\./.test(t));return i>=0?paras.slice(i):[];
+}
+async function buildPdf(o){
+  if(!window.jspdf)await loadScript('https://cdn.jsdelivr.net/npm/jspdf@2.5.2/dist/jspdf.umd.min.js');
+  const m=o.meta,doc=new window.jspdf.jsPDF({unit:'mm',format:'a5'}),W=148;let y=14;
+  const leaf=[27,107,80];doc.setTextColor(...leaf);doc.setFont('helvetica','bold');doc.setFontSize(15);doc.text('JK Institute of Neurology',W/2,y,{align:'center'});
+  y+=5;doc.setFontSize(8.5);doc.setFont('helvetica','normal');doc.setTextColor(90);doc.text('Madurai',W/2,y,{align:'center'});
+  y+=4;doc.setDrawColor(...leaf);doc.setLineWidth(.5);doc.line(10,y,W-10,y);y+=7;
+  doc.setTextColor(30);doc.setFontSize(10);
+  const kv=(k,v,x)=>{doc.setFont('helvetica','bold');doc.text(k,x,y);doc.setFont('helvetica','normal');doc.text(String(v||'-'),x+doc.getTextWidth(k)+2,y)};
+  kv('Name:',m.name,10);kv('Date:',fmtPad(new Date()),W-45);y+=6;
+  kv('Age:',m.age,10);kv('Sex:',m.sex,40);kv('Hospital No.:',m.hosp,70);y+=6;
+  if(m.wt){kv('Weight:',m.wt+' kg',10);y+=6}
+  if(m.dx){doc.setFont('helvetica','bold');doc.text('Diagnosis:',10,y);doc.setFont('helvetica','normal');const L=doc.splitTextToSize(m.dx,W-40);doc.text(L,32,y);y+=5*L.length+2}
+  y+=2;doc.setFillColor(239,232,220);doc.rect(10,y-4.5,W-20,7,'F');doc.setFont('helvetica','bold');doc.setFontSize(9);
+  const cols=[12,18,82,106,128];['#','Drug','Dose','M-A-E-N','Days'].forEach((h,i)=>doc.text(h,cols[i],y));y+=7;doc.setFont('helvetica','normal');
+  m.drugs.forEach((d,i)=>{const L=doc.splitTextToSize(d[0],62);doc.text(String(i+1)+'.',cols[0],y);doc.text(L,cols[1],y);doc.text(d[1]||'',cols[2],y);doc.text(d[2]||'',cols[3],y);doc.text(d[3]||'',cols[4],y);
+    y+=5*L.length+1.5;doc.setDrawColor(228,218,202);doc.setLineWidth(.2);doc.line(10,y-3.5,W-10,y-3.5)});
+  doc.setFontSize(10);y+=3;
+  if(m.plan){doc.setFont('helvetica','bold');doc.text('Plan:',10,y);doc.setFont('helvetica','normal');const L=doc.splitTextToSize(m.plan,W-32);doc.text(L,22,y);y+=5*L.length+1}
+  if(m.review){kv('Next review:',m.review,10);y+=6}
+  const foot=await padFooter().catch(()=>[]);let fy=Math.max(y+14,176);doc.setFontSize(9);
+  foot.forEach((t,i)=>{doc.setFont('helvetica',i?'normal':'bold');doc.text(doc.splitTextToSize(t,W/2),W-10,fy,{align:'right'});fy+=4.5});
+  return doc.output('blob');
+}
+
 /* ===== send ===== */
 let current=null;
 async function makeAndSend(){
@@ -597,7 +628,7 @@ async function makeAndSend(){
   if(document.querySelector('#v-check .unsure')||drugs.some(x=>x.flag&&x.name)){if(!confirm('Some yellow boxes are still unchecked. Make the prescription anyway?'))return}
   const blob=await buildDocm(d);
   const filename=`${d.name.replace(/[\\/:*?"<>|]/g,'')} Rx ${fmtFile(new Date())}.docm`;
-  const meta={v:1,name:d.name,age:d.age,sex:d.sex,hosp:d.hosp,wt:d.wt,dx:d.dx,doctor:d.doctor,review:d.review,date:isoDate(new Date()),drugs:d.drugs.map(x=>[`${x.form} ${x.name}`.trim(),x.strength,x.doses.join('-'),x.dur])};
+  const meta={v:1,name:d.name,age:d.age,sex:d.sex,hosp:d.hosp,wt:d.wt,dx:d.dx,plan:d.plan,doctor:d.doctor,review:d.review,date:isoDate(new Date()),drugs:d.drugs.map(x=>[`${x.form} ${x.name}`.trim(),x.strength,x.doses.join('-'),x.dur])};
   current={id:Date.now()+'-'+Math.random().toString(36).slice(2,7),filename,blob,meta,created:Date.now(),status:'new'};
   openSheet();
 }
@@ -605,7 +636,8 @@ function caption(m){const lines=[`${m.name}${m.age?`, ${m.age}`:''}${m.sex?` ${m
   if(m.dx)lines.push('Δ '+m.dx);m.drugs.forEach((x,i)=>lines.push(`${i+1}. ${x[0]} ${x[1]} ${x[2]} ${x[3]}`.replace(/\s+/g,' ')));if(m.review)lines.push('Review: '+m.review);
   let c=lines.join('\n');const tag='\n#jkrx '+JSON.stringify({v:1,name:m.name,hosp:m.hosp,date:m.date,age:m.age,sex:m.sex});
   return (c.slice(0,1000-tag.length))+tag}
-function openSheet(){$('#sheetFile').textContent=current.filename;$('#sendStatus').innerHTML='';$('#scrim').classList.add('on');$('#sheet').classList.add('on');$('#sPC').focus()}
+function openSheet(){current.pdfP=buildPdf(current).then(b=>current.pdf=b).catch(e=>{current.pdfErr=e;console.error(e)});
+  $('#sheetFile').textContent=current.filename;$('#sendStatus').innerHTML='';$('#scrim').classList.add('on');$('#sheet').classList.add('on');$('#sPC').focus()}
 function closeSheet(){$('#scrim').classList.remove('on');$('#sheet').classList.remove('on')}
 $('#scrim').onclick=closeSheet;
 function setStatus(kind,msg){$('#sendStatus').innerHTML='';$('#sendStatus').append(el('div',{class:'status '+kind},msg))}
@@ -626,13 +658,15 @@ async function flushOne(o){try{await tgSend(o);o.status='sent';o.sentAt=Date.now
 let flushing=false;
 async function flushQueue(){if(flushing||!linked()||!navigator.onLine)return;flushing=true;
   try{for(const o of await allOut())if(o.status==='queued')await flushOne(o)}finally{flushing=false;renderHist();refreshPill()}}
-$('#sShare').onclick=async()=>{const file=new File([current.blob],current.filename,{type:current.blob.type});
-  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],title:current.filename,text:caption(current.meta).split('\n#jkrx')[0]})}catch(e){}}
-  else{download();toast('Sharing files is not supported here. The file was downloaded instead.')}};
-function download(){const a=el('a',{href:URL.createObjectURL(current.blob),download:current.filename});document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},2000)}
-$('#sDl').onclick=()=>{download();toast('Downloaded '+current.filename)};
-$('#sTg').onclick=()=>{download();const n=(cfg.n||'').replace(/[^\d+]/g,'');if(!n){toast('Add the hospital Telegram number in the PC link screen.');return}
-  location.href=`https://t.me/${n.startsWith('+')?n:'+'+n}`};
+const pdfName=()=>current.filename.replace(/\.docm$/,'.pdf');
+async function getPdf(){if(!current.pdf)await current.pdfP;if(!current.pdf)throw new Error('Could not make the PDF. Check the internet once and try again.');return current.pdf}
+$('#sShare').onclick=async()=>{let pdf;try{pdf=await getPdf()}catch(e){toast(e.message,4000);return}
+  const file=new File([pdf],pdfName(),{type:'application/pdf'});const text=caption(current.meta).split('\n#jkrx')[0];
+  if(navigator.canShare&&navigator.canShare({files:[file]})){try{await navigator.share({files:[file],text})}catch(e){if(e.name!=='AbortError')toast('Sharing stopped: '+e.message)}}
+  else{saveBlob(pdf,pdfName());toast('This browser cannot share files, so the PDF was downloaded. Attach it in WhatsApp or Telegram.',5000)}};
+function saveBlob(blob,name){const a=el('a',{href:URL.createObjectURL(blob),download:name});document.body.append(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000)}
+$('#sPdf').onclick=async()=>{try{saveBlob(await getPdf(),pdfName());toast('Downloaded '+pdfName())}catch(e){toast(e.message,4000)}};
+$('#sDl').onclick=()=>{saveBlob(current.blob,current.filename);toast('Downloaded '+current.filename+'. If Chrome asks, tap Download anyway.',5000)};
 $('#sNext').onclick=()=>{closeSheet();pages.forEach(p=>URL.revokeObjectURL(p.url));pages=[];readRows=[];drugs=[];current=null;show('v-home');renderHist()};
 
 /* ===== history & pill ===== */
